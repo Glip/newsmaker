@@ -39,6 +39,7 @@ type Limits struct {
 	MaxBytes      int64
 	MaxLongEdge   int
 	JPEGQuality   int
+	VideoMaxBytes int64
 	VideoMaxW     int
 	VideoBitrate  string
 	AudioMaxBytes int64
@@ -47,18 +48,18 @@ type Limits struct {
 func DefaultLimits(platform string) Limits {
 	switch platform {
 	case "telegram":
-		return Limits{MaxBytes: 10 << 20, MaxLongEdge: 2560, JPEGQuality: 85, VideoMaxW: 1280, VideoBitrate: "2500k", AudioMaxBytes: 50 << 20}
+		return Limits{MaxBytes: 10 << 20, MaxLongEdge: 2560, JPEGQuality: 85, VideoMaxBytes: 50_000_000, VideoMaxW: 1280, VideoBitrate: "2500k", AudioMaxBytes: 50 << 20}
 	case "discord":
-		return Limits{MaxBytes: 8 << 20, MaxLongEdge: 1920, JPEGQuality: 85, VideoMaxW: 1280, VideoBitrate: "2000k", AudioMaxBytes: 8 << 20}
+		return Limits{MaxBytes: 8 << 20, MaxLongEdge: 1920, JPEGQuality: 85, VideoMaxBytes: 20 << 20, VideoMaxW: 1280, VideoBitrate: "2000k", AudioMaxBytes: 8 << 20}
 	case "lolka":
-		// Base upload limit 10 MB (boost can raise to 50/100 MB).
-		return Limits{MaxBytes: 10 << 20, MaxLongEdge: 1920, JPEGQuality: 85, VideoMaxW: 1280, VideoBitrate: "2000k", AudioMaxBytes: 10 << 20}
+		// LOLKA documents 25 MB per file in chats. Use that baseline for webhooks.
+		return Limits{MaxBytes: 10 << 20, MaxLongEdge: 1920, JPEGQuality: 85, VideoMaxBytes: 25_000_000, VideoMaxW: 1280, VideoBitrate: "2000k", AudioMaxBytes: 10 << 20}
 	case "vk":
-		return Limits{MaxBytes: 50 << 20, MaxLongEdge: 2560, JPEGQuality: 85, VideoMaxW: 1280, VideoBitrate: "2500k", AudioMaxBytes: 200 << 20}
+		return Limits{MaxBytes: 50 << 20, MaxLongEdge: 2560, JPEGQuality: 85, VideoMaxBytes: 50 << 20, VideoMaxW: 1280, VideoBitrate: "2500k", AudioMaxBytes: 200 << 20}
 	case "max":
-		return Limits{MaxBytes: 20 << 20, MaxLongEdge: 2560, JPEGQuality: 85, VideoMaxW: 1280, VideoBitrate: "2500k", AudioMaxBytes: 20 << 20}
+		return Limits{MaxBytes: 20 << 20, MaxLongEdge: 2560, JPEGQuality: 85, VideoMaxBytes: 250_000_000, VideoMaxW: 1280, VideoBitrate: "2500k", AudioMaxBytes: 20 << 20}
 	default:
-		return Limits{MaxBytes: 10 << 20, MaxLongEdge: 1920, JPEGQuality: 85, VideoMaxW: 1280, VideoBitrate: "2000k", AudioMaxBytes: 20 << 20}
+		return Limits{MaxBytes: 10 << 20, MaxLongEdge: 1920, JPEGQuality: 85, VideoMaxBytes: 10 << 20, VideoMaxW: 1280, VideoBitrate: "2000k", AudioMaxBytes: 20 << 20}
 	}
 }
 
@@ -119,22 +120,26 @@ type VideoLimit struct {
 
 // VideoLimitReport lists platforms where size is over the video cap.
 // durationSec 0 means duration is unknown: CanFit stays true and encode will try.
-func VideoLimitReport(size int64, durationSec float64) []VideoLimit {
+func VideoLimitReport(size int64, durationSec float64, hasAudio bool) []VideoLimit {
 	order := []string{"discord", "telegram", "lolka", "max", "vk"}
 	out := make([]VideoLimit, 0)
+	audioBps := 0
+	if hasAudio {
+		audioBps = videoAudioBitrate
+	}
 	for _, platform := range order {
-		lim := DefaultLimits(platform)
-		if size <= lim.MaxBytes {
+		maxBytes := DefaultLimits(platform).VideoMaxBytes
+		if size <= maxBytes {
 			continue
 		}
 		canFit := true
 		if durationSec > 0 {
-			_, canFit = fitVideoBitrate(lim.MaxBytes, durationSec, videoAudioBitrate)
+			_, canFit = fitVideoBitrate(maxBytes, durationSec, audioBps)
 		}
 		out = append(out, VideoLimit{
 			Platform: platform,
 			Label:    platformName(platform),
-			MaxBytes: lim.MaxBytes,
+			MaxBytes: maxBytes,
 			Over:     true,
 			CanFit:   canFit,
 		})
@@ -148,7 +153,7 @@ func (p *Processor) PrepareVideo(src Asset, platform string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if info.Size() <= lim.MaxBytes && looksCompatibleVideo(src.MIME, src.Filename) {
+	if info.Size() <= lim.VideoMaxBytes && looksCompatibleVideo(src.MIME, src.Filename) {
 		return src.Path, nil
 	}
 	if err := os.MkdirAll(p.TmpDir, 0o755); err != nil {
@@ -163,9 +168,9 @@ func (p *Processor) PrepareVideo(src Asset, platform string) (string, error) {
 	}
 	bps := parseBitrate(lim.VideoBitrate)
 	if probeErr == nil && probe.Duration > 0 {
-		fit, ok := fitVideoBitrate(lim.MaxBytes, probe.Duration, audioBps)
+		fit, ok := fitVideoBitrate(lim.VideoMaxBytes, probe.Duration, audioBps)
 		if !ok {
-			return "", videoLimitError(platform, lim.MaxBytes)
+			return "", videoLimitError(platform, lim.VideoMaxBytes)
 		}
 		if fit < bps {
 			bps = fit
@@ -180,19 +185,17 @@ func (p *Processor) PrepareVideo(src Asset, platform string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if st.Size() <= lim.MaxBytes {
+		if st.Size() <= lim.VideoMaxBytes {
 			return out, nil
 		}
-		next := int(float64(bps) * float64(lim.MaxBytes) / float64(st.Size()) * videoSizeMargin)
+		totalBps := float64(bps + audioBps)
+		next := max(minVideoBitrate, int(totalBps*float64(lim.VideoMaxBytes)/float64(st.Size())*videoSizeMargin)-audioBps)
 		if next >= bps {
-			next = bps * 3 / 4
-		}
-		if next < minVideoBitrate {
 			break
 		}
 		bps = next
 	}
-	return "", videoLimitError(platform, lim.MaxBytes)
+	return "", videoLimitError(platform, lim.VideoMaxBytes)
 }
 
 func (p *Processor) transcodeVideo(src, out string, width, videoBps int, withAudio bool) error {
@@ -223,9 +226,12 @@ func (p *Processor) transcodeVideo(src, out string, width, videoBps int, withAud
 	return nil
 }
 
-func (p *Processor) ProbeDuration(path string) (float64, error) {
+func (p *Processor) ProbeVideoLimits(path string, size int64) []VideoLimit {
 	info, err := p.probeMedia(path)
-	return info.Duration, err
+	if err != nil {
+		return VideoLimitReport(size, 0, true)
+	}
+	return VideoLimitReport(size, info.Duration, info.HasAudio)
 }
 
 func (p *Processor) probeMedia(path string) (mediaProbe, error) {
@@ -341,11 +347,10 @@ func platformName(platform string) string {
 }
 
 func formatBytesMB(n int64) string {
-	const mb = 1024 * 1024
-	if n > 0 && n%mb == 0 {
-		return fmt.Sprintf("%d МБ", n/mb)
+	if n > 0 && n%1_000_000 == 0 {
+		return fmt.Sprintf("%d МБ", n/1_000_000)
 	}
-	return fmt.Sprintf("%.1f МБ", float64(n)/float64(mb))
+	return fmt.Sprintf("%g МиБ", float64(n)/(1<<20))
 }
 
 func resizeLongEdge(img image.Image, maxEdge int) image.Image {

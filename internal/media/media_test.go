@@ -19,44 +19,30 @@ func TestParseFFMPEGProbe(t *testing.T) {
 	}
 }
 
-func TestFitVideoBitrate18MB(t *testing.T) {
-	const size = 18 << 20
-	// A minute-long clip can be squeezed under Discord 8 MB and Telegram 10 MB.
+func TestVideoLimitReport(t *testing.T) {
+	const size = 36_049_836
 	for _, platform := range []string{"discord", "telegram"} {
 		lim := DefaultLimits(platform)
-		bps, ok := fitVideoBitrate(lim.MaxBytes, 60, videoAudioBitrate)
+		bps, ok := fitVideoBitrate(lim.VideoMaxBytes, 60, videoAudioBitrate)
 		if !ok {
 			t.Fatalf("%s: expected a minute-long video to fit, bps=%d", platform, bps)
 		}
 		bits := float64(bps+videoAudioBitrate) * 60
-		if bits/8 > float64(lim.MaxBytes) {
+		if bits/8 > float64(lim.VideoMaxBytes) {
 			t.Fatalf("%s: bitrate budget exceeds cap", platform)
 		}
 	}
-	report := VideoLimitReport(size, 60)
-	if len(report) < 2 {
+	report := VideoLimitReport(size, 60, true)
+	if len(report) != 2 || report[0].Platform != "discord" || report[1].Platform != "lolka" {
 		t.Fatalf("report = %+v", report)
 	}
-	by := map[string]VideoLimit{}
 	for _, row := range report {
-		by[row.Platform] = row
-	}
-	if !by["discord"].Over || !by["discord"].CanFit {
-		t.Fatalf("discord = %+v", by["discord"])
-	}
-	if !by["telegram"].Over || !by["telegram"].CanFit {
-		t.Fatalf("telegram = %+v", by["telegram"])
-	}
-	if _, vk := by["vk"]; vk {
-		t.Fatal("18 MB is under the VK cap")
-	}
-
-	// Ten minutes cannot fit 8 MB at a watchable bitrate.
-	long := VideoLimitReport(size, 600)
-	for _, row := range long {
-		if row.Platform == "discord" && row.CanFit {
-			t.Fatalf("discord should not fit a 10 minute file into 8 MB: %+v", row)
+		if !row.Over || !row.CanFit {
+			t.Fatalf("expected compression to fit: %+v", row)
 		}
+	}
+	if VideoLimitReport(size, 900, true)[0].CanFit || !VideoLimitReport(size, 900, false)[0].CanFit {
+		t.Fatal("expected the Discord bitrate budget for 15 minutes to fit only without audio")
 	}
 }
 
@@ -71,7 +57,7 @@ func TestVideoWidthStepsDown(t *testing.T) {
 
 func TestVideoLimitError(t *testing.T) {
 	err := videoLimitError("discord", 8<<20)
-	if err == nil || err.Error() != "Discord: видео больше лимита 8 МБ даже после сжатия. Укоротите ролик" {
+	if err == nil || err.Error() != "Discord: видео больше лимита 8 МиБ даже после сжатия. Укоротите ролик" {
 		t.Fatal(err)
 	}
 }

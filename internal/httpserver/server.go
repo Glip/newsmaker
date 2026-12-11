@@ -357,13 +357,11 @@ func (s *Server) apiUpload(w http.ResponseWriter, r *http.Request) {
 		"url":      "/api/uploads/" + id + ext,
 	}
 	if kind == media.KindVideo {
-		var duration float64
 		if s.dispatch != nil && s.dispatch.Media != nil {
-			if d, err := s.dispatch.Media.ProbeDuration(dst); err == nil {
-				duration = d
-			}
+			resp["video_limits"] = s.dispatch.Media.ProbeVideoLimits(dst, n)
+		} else {
+			resp["video_limits"] = media.VideoLimitReport(n, 0, true)
 		}
-		resp["video_limits"] = media.VideoLimitReport(n, duration)
 	}
 	writeJSON(w, 200, resp)
 }

@@ -251,11 +251,12 @@ async function refreshPreview() {
 }
 
 function formatMB(bytes) {
+  if (bytes > 0 && bytes % 1000000 === 0) return `${bytes / 1000000} МБ`;
   const mb = Number(bytes) / (1024 * 1024);
   if (!Number.isFinite(mb)) return "";
   const rounded = Math.round(mb * 10) / 10;
-  if (Number.isInteger(rounded)) return `${rounded.toFixed(0)} МБ`;
-  return `${rounded.toFixed(1)} МБ`;
+  if (Number.isInteger(rounded)) return `${rounded.toFixed(0)} МиБ`;
+  return `${rounded.toFixed(1)} МиБ`;
 }
 
 function relevantVideoLimits(item) {
