@@ -353,7 +353,8 @@ document.getElementById("file")?.addEventListener("change", async (e) => {
   schedulePreview();
 });
 
-document.getElementById("btn-send")?.addEventListener("click", async () => {
+document.getElementById("btn-send")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
   const status = document.getElementById("status");
   const channel_ids = selectedChannels();
   if (!channel_ids.length) {
@@ -367,14 +368,24 @@ document.getElementById("btn-send")?.addEventListener("click", async () => {
     media: mediaItems,
     use_signature: document.getElementById("use-signature")?.checked === true,
   };
-  const res = await fetch("/api/send", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json();
+  let res, data;
+  button.disabled = true;
+  try {
+    res = await fetch("/api/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    data = await res.json();
+    if (res.status >= 500) throw new Error("Send response unavailable");
+  } catch {
+    status.innerHTML = `<div class="item err">Ответ об отправке не получен. Публикация может ещё идти. Перед повтором проверьте <a href="/history">историю отправок</a>.</div>`;
+    return;
+  } finally {
+    button.disabled = false;
+  }
   if (!res.ok) {
-    status.innerHTML = `<div class="item err">${data.error || "error"}</div>`;
+    status.innerHTML = `<div class="item err">${escapeHtml(data.error || "error")}</div>`;
     return;
   }
   status.innerHTML = (data.results || [])

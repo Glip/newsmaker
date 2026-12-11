@@ -425,7 +425,9 @@ func (s *Server) apiSend(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "bad json"})
 		return
 	}
-	jobID, results, err := s.executeSend(r.Context(), req, true)
+	// An accepted send must finish even if the client or reverse proxy disconnects.
+	// executeSend applies its own timeout to publishing.
+	jobID, results, err := s.executeSend(context.WithoutCancel(r.Context()), req, true)
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
